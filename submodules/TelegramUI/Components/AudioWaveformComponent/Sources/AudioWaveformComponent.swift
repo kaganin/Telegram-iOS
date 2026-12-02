@@ -211,7 +211,17 @@ public final class AudioWaveformComponent: Component {
         private var playbackStatusAnimator: ConstantDisplayLinkAnimator?
         
         private var sparksView: SparksView?
+        private static let viewOnceLTRMode: Int = {
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--ember-wave-ltr=") }),
+               let val = Int(arg.replacingOccurrences(of: "--ember-wave-ltr=", with: "")) {
+                return val
+            }
+            return 0
+        }()
+
         private var progress: CGFloat = 0.0
+        private var remainingTime: Double = .greatestFiniteMagnitude
+        private var elapsedPlaybackTime: Double = 0.0
         private var lastHeight: CGFloat = 0.0
         
         private var revealProgress: CGFloat = 1.0
@@ -411,10 +421,12 @@ public final class AudioWaveformComponent: Component {
                     sparksView = current
                 } else {
                     sparksView = SparksView()
+                    sparksView.isUserInteractionEnabled = false
+                    sparksView.clipsToBounds = false
                     self.addSubview(sparksView)
                     self.sparksView = sparksView
                 }
-                sparksView.frame = CGRect(origin: .zero, size: size).insetBy(dx: -10.0, dy: -15.0)
+                sparksView.frame = CGRect(x: -18.0, y: -32.0, width: size.width + 36.0, height: size.height + 44.0)
             } else if let sparksView = self.sparksView {
                 self.sparksView = nil
                 sparksView.removeFromSuperview()
@@ -438,13 +450,32 @@ public final class AudioWaveformComponent: Component {
                 if needsAnimation {
                     self.playbackStatusAnimator = ConstantDisplayLinkAnimator(update: { [weak self] in
                         if let self, let component = self.component, let sparksView = self.sparksView {
-                            sparksView.update(position: CGPoint(x: 10.0 + (sparksView.bounds.width - 20.0) * self.progress, y: sparksView.bounds.height / 2.0 + 8.0), sampleHeight: self.lastHeight, color: component.foregroundColor)
+                            let tipX = 18.0 + self.bounds.width * self.progress
+                            let baseY: CGFloat
+                            switch component.style {
+                            case .bottom:
+                                baseY = 32.0 + self.bounds.height
+                            case .middle:
+                                baseY = 32.0 + self.bounds.height * 0.5 + max(self.lastHeight, 4.0) * 0.5
+                            }
+                            let ltrMode = Self.viewOnceLTRMode
+                            let isLTR = component.isViewOnceMessage && ltrMode > 0
+                            let canSpawn = !(self.elapsedPlaybackTime > 0.25 && self.remainingTime < 0.18) && (!isLTR || self.elapsedPlaybackTime > 0.0001)
+                            sparksView.update(position: CGPoint(x: tipX, y: baseY), sampleHeight: self.lastHeight, color: component.foregroundColor, allowSpawning: canSpawn, trailLeft: isLTR)
+                            if self.elapsedPlaybackTime > 0.25 && self.remainingTime < 0.14 {
+                                let tailAlpha = CGFloat(max(0.0, min(1.0, (self.remainingTime - 0.04) / 0.10)))
+                                sparksView.alpha = tailAlpha
+                                if tailAlpha <= 0.001 {
+                                    sparksView.clearImmediately()
+                                }
+                            }
                         }
                         self?.setNeedsDisplay()
                     })
                     self.playbackStatusAnimator?.isPaused = false
                     
                     if let sparksView = self.sparksView {
+                        sparksView.isHidden = false
                         sparksView.alpha = 1.0
                         sparksView.layer.animateAlpha(from: 0.0, to: 1.0, duration: 0.2)
                     }
@@ -453,8 +484,14 @@ public final class AudioWaveformComponent: Component {
                     self.playbackStatusAnimator = nil
                     
                     if let sparksView = self.sparksView {
-                        sparksView.alpha = 0.0
-                        sparksView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2)
+                        let isLTR = Self.viewOnceLTRMode > 0
+                        let finishedViewOnce = self.component?.isViewOnceMessage == true && (isLTR ? self.progress >= 0.95 : self.progress <= 0.05)
+                        if finishedViewOnce {
+                            sparksView.clearImmediately()
+                        } else {
+                            sparksView.alpha = 0.0
+                            sparksView.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.2)
+                        }
                     }
                 }
             }
@@ -498,11 +535,11 @@ public final class AudioWaveformComponent: Component {
                     playbackProgress = progress
                 } else if let statusValue = self.playbackStatus {
                     let actualTimestamp: Double
-                    if statusValue.generationTimestamp.isZero || !isPlaying {
+                    if statusValue.generationTimestamp.isZero || !isPlaying || (component.isViewOnceMessage && timestamp <= 0.0001) {
                         actualTimestamp = timestamp
                     } else {
                         let currentTimestamp = CACurrentMediaTime()
-                        actualTimestamp = timestamp + (currentTimestamp - statusValue.generationTimestamp) * statusValue.baseRate
+                        actualTimestamp = timestamp + max(0.0, currentTimestamp - statusValue.generationTimestamp) * statusValue.baseRate
                     }
                     var progress = CGFloat(actualTimestamp / duration)
                     if progress.isNaN || !progress.isFinite {
@@ -510,13 +547,21 @@ public final class AudioWaveformComponent: Component {
                     }
                     progress = max(0.0, min(1.0, progress))
                     playbackProgress = progress
+                    self.elapsedPlaybackTime = max(0.0, actualTimestamp)
+                    self.remainingTime = max(0.0, duration - actualTimestamp)
                 } else {
                     playbackProgress = 0.0
+                    self.elapsedPlaybackTime = 0.0
+                    self.remainingTime = .greatestFiniteMagnitude
                 }
             } else {
                 playbackProgress = 0.0
+                self.elapsedPlaybackTime = 0.0
+                self.remainingTime = .greatestFiniteMagnitude
             }
-            if component.isViewOnceMessage {
+            let ltrMode = Self.viewOnceLTRMode
+            let isViewOnceLTR = component.isViewOnceMessage && ltrMode > 0
+            if component.isViewOnceMessage && !isViewOnceLTR {
                 playbackProgress = 1.0 - playbackProgress
             }
             self.progress = playbackProgress
@@ -583,7 +628,16 @@ public final class AudioWaveformComponent: Component {
                     }
                     
                     let colorMixFraction: CGFloat
-                    if startFraction < playbackProgress {
+                    if isViewOnceLTR {
+                        if nextStartFraction > playbackProgress {
+                            colorMixFraction = max(0.0, min(1.0, (nextStartFraction - playbackProgress) / (nextStartFraction - startFraction)))
+                            if startFraction <= playbackProgress || lastHeight == 0.0 {
+                                lastHeight = sampleHeight
+                            }
+                        } else {
+                            colorMixFraction = 0.0
+                        }
+                    } else if startFraction < playbackProgress {
                         colorMixFraction = max(0.0, min(1.0, (playbackProgress - startFraction) / (nextStartFraction - startFraction)))
                         lastHeight = sampleHeight
                     } else {
@@ -601,14 +655,37 @@ public final class AudioWaveformComponent: Component {
                         gravityMultiplierY = 0.5
                     }
                     
+                    var activeForegroundColor = component.foregroundColor
+                    if component.isViewOnceMessage && isPlaying && playbackProgress > 0.005 && playbackProgress < 0.995 && colorMixFraction > 0.0 {
+                        let barStep = 1.0 / CGFloat(max(numSamples, 1))
+                        let distFromFront = isViewOnceLTR ? (nextStartFraction - playbackProgress) : (playbackProgress - startFraction)
+                        if distFromFront >= 0.0 && distFromFront < barStep * 2.6 {
+                            let heat = max(0.0, min(1.0, 1.0 - distFromFront / (barStep * 2.6)))
+                            let playfulOrange = UIColor(red: 1.0, green: 0.44, blue: 0.06, alpha: 1.0)
+                            let sunnyYellow = UIColor(red: 1.0, green: 0.86, blue: 0.20, alpha: 1.0)
+                            if heat > 0.55 {
+                                let coreT = (heat - 0.55) / 0.45
+                                activeForegroundColor = playfulOrange.mixedWith(sunnyYellow, alpha: coreT)
+                            } else {
+                                let rimT = heat / 0.55
+                                activeForegroundColor = component.foregroundColor.mixedWith(playfulOrange, alpha: rimT)
+                            }
+                        }
+                    }
+                    
                     if component.backgroundColor.alpha > 0.0 {
                         var backgroundColor = component.backgroundColor
                         if component.isViewOnceMessage {
-                            backgroundColor = component.foregroundColor.withMultipliedAlpha(0.0)
+                            if isViewOnceLTR && ltrMode == 2 {
+                                // Subtle charred/consumed silhouette behind the flame front
+                                backgroundColor = component.foregroundColor.withMultipliedAlpha(0.18)
+                            } else {
+                                backgroundColor = activeForegroundColor.withMultipliedAlpha(0.0)
+                            }
                         }
-                        context.setFillColor(backgroundColor.mixedWith(component.foregroundColor, alpha: colorMixFraction).cgColor)
+                        context.setFillColor(backgroundColor.mixedWith(activeForegroundColor, alpha: colorMixFraction).cgColor)
                     } else {
-                        context.setFillColor(component.foregroundColor.cgColor)
+                        context.setFillColor(activeForegroundColor.cgColor)
                     }
                     context.setBlendMode(.copy)
                     
@@ -644,31 +721,43 @@ public final class AudioWaveformComponent: Component {
 
 private struct ContentParticle {
     var position: CGPoint
-    var direction: CGPoint
-    var velocity: CGFloat
-    var alpha: CGFloat
+    var vx: CGFloat
+    var vy: CGFloat
+    var baseRadius: CGFloat
+    var swayAmplitude: CGFloat
+    var swayPhase: CGFloat
+    var colorIndex: Int
+    var progress: CGFloat
     var lifetime: Double
     var beginTime: Double
-    
-    init(position: CGPoint, direction: CGPoint, velocity: CGFloat, alpha: CGFloat, lifetime: Double, beginTime: Double) {
-        self.position = position
-        self.direction = direction
-        self.velocity = velocity
-        self.alpha = alpha
-        self.lifetime = lifetime
-        self.beginTime = beginTime
-    }
 }
 
 private class SparksView: UIView {
+    private static let dropletColors: [UIColor] = [
+        UIColor(red: 1.00, green: 0.87, blue: 0.22, alpha: 1.0), // sunny yellow
+        UIColor(red: 1.00, green: 0.54, blue: 0.06, alpha: 1.0), // punchy tangerine
+        UIColor(red: 1.00, green: 0.30, blue: 0.08, alpha: 1.0)  // vivid coral-orange
+    ]
     private var particles: [ContentParticle] = []
-    private var color: UIColor = .black
+    private var lastUpdateTime: CFTimeInterval = 0.0
+    private var frameCounter: Int = 0
     
     override init(frame: CGRect) {
         super.init(frame: frame)
         
         self.backgroundColor = nil
         self.isOpaque = false
+        self.isUserInteractionEnabled = false
+        self.clipsToBounds = false
+        self.layer.name = "AudioWaveformSparksLayer"
+    }
+
+    func clearImmediately() {
+        self.particles.removeAll()
+        self.layer.removeAllAnimations()
+        self.alpha = 0.0
+        self.isHidden = true
+        self.setNeedsDisplay()
     }
     
     required public init?(coder: NSCoder) {
@@ -678,33 +767,41 @@ private class SparksView: UIView {
     private var presentationSampleHeight: CGFloat = 0.0
     private var sampleHeight: CGFloat = 0.0
     
-    func update(position: CGPoint, sampleHeight: CGFloat, color: UIColor) {
-        self.color = color
+    private static func randomUnit() -> CGFloat {
+        return CGFloat(arc4random_uniform(10_000)) / 10_000.0
+    }
     
+    func update(position: CGPoint, sampleHeight: CGFloat, color: UIColor, allowSpawning: Bool = true, trailLeft: Bool = false) {
+        guard !UIAccessibility.isReduceMotionEnabled else {
+            if !self.particles.isEmpty {
+                self.particles.removeAll()
+                self.setNeedsDisplay()
+            }
+            return
+        }
+        
         self.sampleHeight = sampleHeight
-        self.presentationSampleHeight = self.presentationSampleHeight * 0.9 + self.sampleHeight * 0.1
+        self.presentationSampleHeight = self.presentationSampleHeight * 0.78 + max(sampleHeight, 4.0) * 0.22
         
-        let v = CGPoint(x: 1.0, y: 0.0)
-        let c = CGPoint(x: position.x - 4.0, y: position.y + 1.0 - self.presentationSampleHeight * CGFloat(arc4random_uniform(100)) / 100.0)
-
         let timestamp = CACurrentMediaTime()
+        let rawDt = self.lastUpdateTime > 0 ? (timestamp - self.lastUpdateTime) : (1.0 / 60.0)
+        self.lastUpdateTime = timestamp
+        let dt = CGFloat(min(max(rawDt, 1.0 / 120.0), 1.0 / 24.0))
+        self.frameCounter &+= 1
         
-        let dt: CGFloat = 1.0 / 60.0
         var removeIndices: [Int] = []
         for i in 0 ..< self.particles.count {
-            let currentTime = timestamp - self.particles[i].beginTime
-            if currentTime > self.particles[i].lifetime {
+            let age = timestamp - self.particles[i].beginTime
+            if age >= self.particles[i].lifetime {
                 removeIndices.append(i)
             } else {
-                let input: CGFloat = CGFloat(currentTime / self.particles[i].lifetime)
-                let decelerated: CGFloat = (1.0 - (1.0 - input) * (1.0 - input))
-                self.particles[i].alpha = 1.0 - decelerated
-                
-                var p = self.particles[i].position
-                let d = self.particles[i].direction
-                let v = self.particles[i].velocity
-                p = CGPoint(x: p.x + d.x * v * dt, y: p.y + d.y * v * dt)
-                self.particles[i].position = p
+                let t = CGFloat(age / self.particles[i].lifetime)
+                self.particles[i].progress = t
+                self.particles[i].vx *= (1.0 - 2.0 * dt)
+                self.particles[i].vy -= 18.0 * dt
+                let sway = sin(CGFloat(age) * 10.0 + self.particles[i].swayPhase) * self.particles[i].swayAmplitude
+                self.particles[i].position.x += (self.particles[i].vx + sway) * dt
+                self.particles[i].position.y += self.particles[i].vy * dt
             }
         }
         
@@ -712,18 +809,34 @@ private class SparksView: UIView {
             self.particles.remove(at: i)
         }
         
-        let newParticleCount = 3
-        for _ in 0 ..< newParticleCount {
-            let degrees: CGFloat = CGFloat(arc4random_uniform(100)) - 65.0
-            let angle: CGFloat = degrees * CGFloat.pi / 180.0
-            
-            let direction = CGPoint(x: v.x * cos(angle) - v.y * sin(angle), y: v.x * sin(angle) + v.y * cos(angle))
-            let velocity = (80.0 + (CGFloat(arc4random()) / CGFloat(UINT32_MAX)) * 4.0) * 0.5
-            
-            let lifetime = Double(0.65 + CGFloat(arc4random_uniform(100)) * 0.01)
-            
-            let particle = ContentParticle(position: c, direction: direction, velocity: velocity, alpha: 1.0, lifetime: lifetime, beginTime: timestamp)
-            self.particles.append(particle)
+        // Spawn lively playful flame droplets at 75% density (3 of every 4 frames, max 36)
+        if allowSpawning && self.frameCounter % 4 != 0 {
+            let barHeight = max(self.presentationSampleHeight, 5.0)
+            let spawnCount = barHeight > 11.0 ? 2 : 1
+            let trailSign: CGFloat = trailLeft ? -1.0 : 1.0
+            for _ in 0 ..< spawnCount {
+                let spawnPos = CGPoint(
+                    x: position.x + trailSign * (-1.0 + (Self.randomUnit() - 0.35) * 7.5),
+                    y: position.y - barHeight * (0.15 + Self.randomUnit() * 0.85)
+                )
+                let particle = ContentParticle(
+                    position: spawnPos,
+                    vx: trailSign * (5.0 + Self.randomUnit() * 26.0),
+                    vy: -(26.0 + Self.randomUnit() * 34.0),
+                    baseRadius: 0.65 + Self.randomUnit() * 0.55,
+                    swayAmplitude: 8.0 + Self.randomUnit() * 10.0,
+                    swayPhase: Self.randomUnit() * CGFloat.pi * 2.0,
+                    colorIndex: Int(arc4random_uniform(UInt32(Self.dropletColors.count))),
+                    progress: 0.0,
+                    lifetime: Double(0.34 + Self.randomUnit() * 0.22),
+                    beginTime: timestamp
+                )
+                self.particles.append(particle)
+            }
+        }
+        
+        if self.particles.count > 36 {
+            self.particles.removeFirst(self.particles.count - 36)
         }
         
         self.setNeedsDisplay()
@@ -734,12 +847,28 @@ private class SparksView: UIView {
             return
         }
         
-        context.setFillColor(self.color.cgColor)
-        
+        // Playful airy flame droplets popping cleanly off the glowing waveform tip
         for particle in self.particles {
-            let size: CGFloat = 1.4
-            context.setAlpha(particle.alpha * 1.0)
-            context.fillEllipse(in: CGRect(origin: CGPoint(x: particle.position.x - size / 2.0, y: particle.position.y - size / 2.0), size: CGSize(width: size, height: size)))
+            let t = particle.progress
+            let scale: CGFloat
+            if t < 0.16 {
+                let k = t / 0.16
+                scale = 0.35 + 0.80 * (1.0 - (1.0 - k) * (1.0 - k))
+            } else {
+                let k = (t - 0.16) / 0.84
+                scale = max(0.0, 1.15 * (1.0 - k * k))
+            }
+            let r = particle.baseRadius * scale
+            if r < 0.30 { continue }
+            let baseColor = Self.dropletColors[particle.colorIndex % Self.dropletColors.count]
+            context.setFillColor(baseColor.cgColor)
+            let dropRect = CGRect(
+                x: particle.position.x - r,
+                y: particle.position.y - r * 1.12,
+                width: r * 2.0,
+                height: r * 2.24
+            )
+            context.fillEllipse(in: dropRect)
         }
     }
 }

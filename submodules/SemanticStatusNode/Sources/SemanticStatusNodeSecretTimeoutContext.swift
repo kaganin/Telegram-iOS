@@ -57,10 +57,19 @@ final class SemanticStatusNodeSecretTimeoutContext: SemanticStatusNodeStateConte
                 pathDiameter = diameter - lineWidth - 2.5 * 2.0
             }
             
-            let path = UIBezierPath(arcCenter: CGPoint(x: diameter / 2.0, y: diameter / 2.0), radius: pathDiameter / 2.0, startAngle: startAngle, endAngle: endAngle, clockwise: true)
-            path.lineWidth = lineWidth
-            path.lineCapStyle = .round
-            path.stroke()
+            let path: UIBezierPath?
+            if progress <= 0.0005 {
+                path = UIBezierPath(arcCenter: CGPoint(x: diameter / 2.0, y: diameter / 2.0), radius: pathDiameter / 2.0, startAngle: endAngle, endAngle: endAngle + 2.0 * CGFloat.pi, clockwise: true)
+            } else if progress < 0.9995 {
+                path = UIBezierPath(arcCenter: CGPoint(x: diameter / 2.0, y: diameter / 2.0), radius: pathDiameter / 2.0, startAngle: startAngle, endAngle: endAngle, clockwise: true)
+            } else {
+                path = nil
+            }
+            if let path {
+                path.lineWidth = lineWidth
+                path.lineCapStyle = .round
+                path.stroke()
+            }
             
             if let iconImage = self.iconImage {
                 context.saveGState()
@@ -87,6 +96,7 @@ final class SemanticStatusNodeSecretTimeoutContext: SemanticStatusNodeStateConte
     var position: Double
     var duration: Double
     var generationTimestamp: Double
+    private var maxResolvedValue: CGFloat = 0.0
     
     let appearance: SemanticStatusNodeState.ProgressAppearance?
     fileprivate var particles: [ContentParticle] = []
@@ -118,10 +128,17 @@ final class SemanticStatusNodeSecretTimeoutContext: SemanticStatusNodeStateConte
     
     func drawingState(transitionFraction: CGFloat) -> SemanticStatusNodeStateDrawingState {
         let timestamp = CACurrentMediaTime()
-        let position = self.position + (timestamp - self.generationTimestamp)
         let resolvedValue: CGFloat
         if self.duration > 0.0 {
-            resolvedValue = position / self.duration
+            let effectivePosition: Double
+            if self.position > 0.0001 && self.generationTimestamp > 0.0 {
+                effectivePosition = self.position + max(0.0, timestamp - self.generationTimestamp)
+            } else {
+                effectivePosition = self.position
+            }
+            let candidate = max(0.0, min(1.0, CGFloat(effectivePosition / self.duration)))
+            self.maxResolvedValue = max(self.maxResolvedValue, candidate)
+            resolvedValue = self.maxResolvedValue
         } else {
             resolvedValue = 0.0
         }
@@ -170,18 +187,20 @@ final class SemanticStatusNodeSecretTimeoutContext: SemanticStatusNodeStateConte
             self.particles.remove(at: i)
         }
         
-        let newParticleCount = 1
-        for _ in 0 ..< newParticleCount {
-            let degrees: CGFloat = CGFloat(arc4random_uniform(140)) - 70.0
-            let angle: CGFloat = degrees * CGFloat.pi / 180.0
-            
-            let direction = CGPoint(x: v.x * cos(angle) - v.y * sin(angle), y: v.x * sin(angle) + v.y * cos(angle))
-            let velocity = (20.0 + (CGFloat(arc4random()) / CGFloat(UINT32_MAX)) * 4.0) * 0.5
-            
-            let lifetime = Double(0.4 + CGFloat(arc4random_uniform(100)) * 0.01)
-            
-            let particle = ContentParticle(position: c, direction: direction, velocity: velocity, alpha: 1.0, lifetime: lifetime, beginTime: timestamp)
-            self.particles.append(particle)
+        if resolvedValue > 0.0005 && resolvedValue < 0.9995 {
+            let newParticleCount = 1
+            for _ in 0 ..< newParticleCount {
+                let degrees: CGFloat = CGFloat(arc4random_uniform(140)) - 70.0
+                let angle: CGFloat = degrees * CGFloat.pi / 180.0
+                
+                let direction = CGPoint(x: v.x * cos(angle) - v.y * sin(angle), y: v.x * sin(angle) + v.y * cos(angle))
+                let velocity = (20.0 + (CGFloat(arc4random()) / CGFloat(UINT32_MAX)) * 4.0) * 0.5
+                
+                let lifetime = Double(0.4 + CGFloat(arc4random_uniform(100)) * 0.01)
+                
+                let particle = ContentParticle(position: c, direction: direction, velocity: velocity, alpha: 1.0, lifetime: lifetime, beginTime: timestamp)
+                self.particles.append(particle)
+            }
         }
         
         return DrawingState(transitionFraction: transitionFraction, value: resolvedValue, appearance: self.appearance, iconImage: self.iconImage, particles: self.particles)

@@ -165,6 +165,7 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
     private let present: (ViewController) -> Void
 
     private var messageNodeCopy: ChatMessageItemView?
+    private weak var hiddenSourceContentNode: ASDisplayNode?
     private weak var tooltipController: TooltipScreen?
     
     private let idleTimerExtensionDisposable = MetaDisposable()
@@ -206,6 +207,11 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
     
     deinit {
         self.idleTimerExtensionDisposable.dispose()
+        if let hiddenSourceContentNode = self.hiddenSourceContentNode {
+            Queue.mainQueue().async {
+                hiddenSourceContentNode.isHidden = false
+            }
+        }
     }
     
     func takeView() -> ContextControllerTakeViewInfo? {
@@ -218,9 +224,14 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
         
         let isIncoming = self.message.effectivelyIncoming(self.context.account.peerId)
         let isVideo = (self.message.media.first(where: { $0 is TelegramMediaFile }) as? TelegramMediaFile)?.isInstantVideo ?? false
+        if !isVideo && !UIAccessibility.isReduceMotionEnabled {
+            // Precompile Metal shaders off-main-thread during playback so ignition has zero hitch.
+            VoiceEmberEffectView.prewarm()
+        }
         
         var result: ContextControllerTakeViewInfo?
         var sourceNode: ContextExtractedContentContainingNode?
+        var sourceItemNodeToHide: ASDisplayNode?
         var sourceRect: CGRect = .zero
         chatNode.historyNode.forEachItemNode { itemNode in
             guard let itemNode = itemNode as? ChatMessageItemView else {
@@ -231,6 +242,11 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
             }
             if item.content.contains(where: { $0.0.stableId == self.message.stableId }), let contentNode = itemNode.getMessageContextSourceNode(stableId: self.message.stableId) {
                 sourceNode = contentNode
+                if case .message = item.content {
+                    sourceItemNodeToHide = itemNode
+                } else {
+                    sourceItemNodeToHide = contentNode.contentNode
+                }
                 sourceRect = contentNode.view.convert(contentNode.bounds, to: chatNode.view)
                 if !isVideo {
                     sourceRect.origin.y -= 2.0 + UIScreenPixel
@@ -286,6 +302,10 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
                     
                     messageNode.frame.origin.y = sourceRect.origin.y
                     chatNode.addSubnode(messageNode)
+                    // Hide the original chat-list item while the extracted copy springs up and plays so neither a duplicate bubble nor the expired service note peeks behind the blur.
+                    let nodeToHide = sourceItemNodeToHide ?? sourceNode.contentNode
+                    nodeToHide.isHidden = true
+                    self.hiddenSourceContentNode = nodeToHide
                     result = ContextControllerTakeViewInfo(containingItem: .node(copyContentNode), contentAreaInScreenSpace: chatNode.convert(chatNode.frameForVisibleArea(), to: nil))
                     
                     bubbleWidth = copyContentNode.contentNode.subnodes?.first?.frame.width ?? messageNode.frame.width
@@ -303,10 +323,13 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
             }
             
             let mappedParentRect = chatNode.view.convert(chatNode.bounds, to: nil)
+            let keyboardHeight = validLayout.inputHeight ?? 0.0
+            let visibleHeight = keyboardHeight > 0.0 ? max(200.0, chatNode.frame.height - keyboardHeight) : chatNode.frame.height
+            let voiceCenterOffsetY: CGFloat = keyboardHeight > 0.0 ? 22.0 : 0.0
             if isVideo {
                 tooltipSourceRect = CGRect(x: mappedParentRect.minX + (isIncoming ? videoWidth / 2.0 : chatNode.frame.width - videoWidth / 2.0), y: floorToScreenPixels((chatNode.frame.height - videoWidth) / 2.0) + 8.0, width: 0.0, height: 0.0)
             } else {
-                tooltipSourceRect = CGRect(x: mappedParentRect.minX + (isIncoming ? 22.0 : chatNode.frame.width - bubbleWidth + 10.0), y: floorToScreenPixels((chatNode.frame.height - 75.0) / 2.0) - 43.0, width: 44.0, height: 44.0)
+                tooltipSourceRect = CGRect(x: mappedParentRect.minX + (isIncoming ? 22.0 : chatNode.frame.width - bubbleWidth + 10.0), y: floorToScreenPixels((visibleHeight - 75.0) / 2.0) + voiceCenterOffsetY - 43.0, width: 44.0, height: 44.0)
             }
         }
         
@@ -412,20 +435,188 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
         }
         
         if let messageNodeCopy = self.messageNodeCopy, let sourceView = messageNodeCopy.supernode?.view, let contentNode = messageNodeCopy.getMessageContextSourceNode(stableId: nil)?.contentNode, let parentNode = contentNode.supernode?.supernode?.supernode {
-            let dustEffectLayer = DustEffectLayer()
-            dustEffectLayer.position = sourceView.bounds.center.offsetBy(dx: (parentNode.frame.width - messageNodeCopy.frame.width), dy: 0.0)
-            dustEffectLayer.bounds = CGRect(origin: CGPoint(), size: sourceView.bounds.size)
-            dustEffectLayer.zPosition = 10.0
-            parentNode.layer.addSublayer(dustEffectLayer)
-            
+            let isVoice = self.message.media.contains { ($0 as? TelegramMediaFile)?.isVoice == true }
+            if isVoice {
+                // Remove live waveform sparks before snapshotting so static embers aren't frozen in the burn texture.
+                func stripWaveformSparks(in view: UIView) {
+                    for subview in view.subviews {
+                        if subview.layer.name == "AudioWaveformSparksLayer" {
+                            subview.layer.removeAllAnimations()
+                            subview.isHidden = true
+                            subview.alpha = 0.0
+                            subview.removeFromSuperview()
+                        } else {
+                            stripWaveformSparks(in: subview)
+                        }
+                    }
+                }
+                stripWaveformSparks(in: contentNode.view)
+                stripWaveformSparks(in: messageNodeCopy.view)
+            }
             guard let (image, subFrame) = messageNodeCopy.makeContentSnapshot() else {
+                if let restoredHiddenNode = self.hiddenSourceContentNode {
+                    self.hiddenSourceContentNode = nil
+                    restoredHiddenNode.isHidden = false
+                }
                 return nil
             }
+            let keyboardHeight = chatNode.validLayout?.0.inputHeight ?? 0.0
+            let visibleHeight = keyboardHeight > 0.0 ? max(200.0, sourceView.frame.height - keyboardHeight) : sourceView.frame.height
+            let voiceCenterOffsetY: CGFloat = keyboardHeight > 0.0 ? 22.0 : 0.0
             var itemFrame = subFrame
-            itemFrame.origin.y = floorToScreenPixels((sourceView.frame.height - subFrame.height) / 2.0)
-            dustEffectLayer.addItem(frame: itemFrame, image: image)
+            itemFrame.origin.y = floorToScreenPixels((visibleHeight - subFrame.height) / 2.0) + voiceCenterOffsetY
+            let effectFrame = CGRect(
+                origin: CGPoint(x: parentNode.frame.width - messageNodeCopy.frame.width, y: 0.0),
+                size: sourceView.bounds.size
+            )
+            if isVoice, UIAccessibility.isReduceMotionEnabled {
+                // Reduced motion: gentler, not zero — clean 200ms opacity fade-out with no particles or movement.
+                let hostView = parentNode.view.window ?? chatNode.view
+                let hostFrame = parentNode.view.convertAcrossWindows(effectFrame, to: hostView)
+                let fadeView = UIImageView(image: image)
+                fadeView.frame = CGRect(
+                    origin: CGPoint(x: hostFrame.minX + itemFrame.minX, y: hostFrame.minY + itemFrame.minY),
+                    size: itemFrame.size
+                )
+                fadeView.isUserInteractionEnabled = false
+                fadeView.accessibilityElementsHidden = true
+                // Sit above NavigationController.globalOverlayContainerParent (zPosition = 1000 in keyboardWindow).
+                fadeView.layer.zPosition = 2000.0
+                hostView.addSubview(fadeView)
+                UIView.animate(withDuration: 0.20, delay: 0.0, options: [.curveEaseOut, .allowUserInteraction], animations: {
+                    fadeView.alpha = 0.0
+                }, completion: { _ in
+                    fadeView.removeFromSuperview()
+                })
+            } else if isVoice {
+                let hostView = parentNode.view.window ?? chatNode.view
+                let hostFrame = parentNode.view.convertAcrossWindows(effectFrame, to: hostView)
+                let isIncoming = self.message.effectivelyIncoming(self.context.account.peerId)
+                let theme = self.presentationData.theme
+                let bubbleColors = isIncoming ? theme.chat.message.incoming : theme.chat.message.outgoing
+                let hasChroma: (UIColor) -> Bool = { color in
+                    var h: CGFloat = 0, s: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                    return color.getHue(&h, saturation: &s, brightness: &b, alpha: &a) && s >= 0.20
+                }
+                let emberAccentColor: UIColor
+                if hasChroma(bubbleColors.accentControlColor) {
+                    emberAccentColor = bubbleColors.accentControlColor
+                } else if !isIncoming, let fill = bubbleColors.bubble.withWallpaper.fill.first, hasChroma(fill) {
+                    emberAccentColor = fill
+                } else if hasChroma(theme.list.itemAccentColor) {
+                    emberAccentColor = theme.list.itemAccentColor
+                } else {
+                    emberAccentColor = UIColor(red: 0.04, green: 0.48, blue: 1.0, alpha: 1.0)
+                }
+                if let emberView = VoiceEmberEffectView(
+                    frame: hostFrame,
+                    itemFrame: itemFrame,
+                    image: image,
+                    isDark: theme.overallDarkAppearance,
+                    accentColor: emberAccentColor
+                ) {
+                    // Sit above NavigationController.globalOverlayContainerParent (zPosition = 1000 in keyboardWindow).
+                    emberView.layer.zPosition = 2000.0
+                    hostView.addSubview(emberView)
+                } else {
+                    let dustEffectLayer = DustEffectLayer()
+                    dustEffectLayer.frame = effectFrame
+                    dustEffectLayer.zPosition = 10.0
+                    parentNode.layer.addSublayer(dustEffectLayer)
+                    dustEffectLayer.becameEmpty = { [weak dustEffectLayer] in
+                        dustEffectLayer?.removeFromSuperlayer()
+                    }
+                    dustEffectLayer.addItem(frame: itemFrame, image: image)
+                }
+            } else {
+                let dustEffectLayer = DustEffectLayer()
+                dustEffectLayer.frame = effectFrame
+                dustEffectLayer.zPosition = 10.0
+                parentNode.layer.addSublayer(dustEffectLayer)
+                dustEffectLayer.becameEmpty = { [weak dustEffectLayer] in
+                    dustEffectLayer?.removeFromSuperlayer()
+                }
+                dustEffectLayer.addItem(frame: itemFrame, image: image)
+            }
             messageNodeCopy.removeFromSupernode()
             contentNode.removeFromSupernode()
+            if isVoice {
+                let restoredHiddenNode = self.hiddenSourceContentNode
+                self.hiddenSourceContentNode = nil
+
+                var expiredItemNode: ChatMessageItemView?
+                chatNode.historyNode.forEachItemNode { itemNode in
+                    guard let itemNode = itemNode as? ChatMessageItemView, let item = itemNode.item else {
+                        return
+                    }
+                    if item.content.contains(where: { $0.0.id == self.message.id || $0.0.stableId == self.message.stableId }) {
+                        expiredItemNode = itemNode
+                    }
+                }
+                let revealNode: ASDisplayNode? = expiredItemNode ?? restoredHiddenNode
+                if let restoredHiddenNode, restoredHiddenNode !== revealNode {
+                    restoredHiddenNode.isHidden = false
+                }
+                if let revealNode {
+                    revealNode.isHidden = false
+                    revealNode.alpha = 1.0
+                    let reduceMotion = UIAccessibility.isReduceMotionEnabled
+                    let revealDelay: Double = reduceMotion ? 0.16 : 0.30
+                    // Fade in the expired capsule after the blur clears and final embers lift away.
+                    // Because delay > 0, Core Animation sets fillMode = .both, keeping opacity at 0.0 during the delay.
+                    revealNode.layer.animateAlpha(
+                        from: 0.0,
+                        to: 1.0,
+                        duration: reduceMotion ? 0.20 : 0.24,
+                        delay: revealDelay,
+                        timingFunction: CAMediaTimingFunctionName.easeOut.rawValue
+                    )
+                    if !reduceMotion {
+                        let chatView = chatNode.view
+                        let revealRectInChat = revealNode.view.convert(revealNode.bounds, to: chatView)
+                        let pushDistance = max(24.0, revealRectInChat.height)
+
+                        func animateUpwardPush(for node: ASDisplayNode) {
+                            guard let superview = node.view.superview else { return }
+                            let originInSuper = superview.convert(CGPoint.zero, from: chatView)
+                            let downInSuper = superview.convert(CGPoint(x: 0.0, y: pushDistance), from: chatView)
+                            let startOffset = CGPoint(
+                                x: downInSuper.x - originInSuper.x,
+                                y: downInSuper.y - originInSuper.y
+                            )
+                            // Additive spring with delay + fillMode = .both holds everything cleanly at the
+                            // pre-expired resting height while the blur clears, then pushes the expired capsule
+                            // and all messages + date headers above it upward together on the same vsync frame.
+                            node.layer.animatePosition(
+                                from: startOffset,
+                                to: .zero,
+                                duration: 0.5,
+                                delay: revealDelay,
+                                timingFunction: kCAMediaTimingFunctionSpring,
+                                additive: true
+                            )
+                        }
+
+                        animateUpwardPush(for: revealNode)
+                        chatNode.historyNode.forEachItemNode { itemNode in
+                            guard itemNode !== revealNode else { return }
+                            let rectInChat = itemNode.view.convert(itemNode.bounds, to: chatView)
+                            if rectInChat.midY < revealRectInChat.midY {
+                                animateUpwardPush(for: itemNode)
+                            }
+                        }
+                        chatNode.historyNode.forEachItemHeaderNode { headerNode in
+                            let rectInChat = headerNode.view.convert(headerNode.bounds, to: chatView)
+                            if rectInChat.midY < revealRectInChat.midY {
+                                animateUpwardPush(for: headerNode)
+                            }
+                        }
+                    }
+                }
+            } else if let restoredHiddenNode = self.hiddenSourceContentNode {
+                self.hiddenSourceContentNode = nil
+                restoredHiddenNode.isHidden = false
+            }
             return nil
         } else {
             var result: ContextControllerPutBackViewInfo?

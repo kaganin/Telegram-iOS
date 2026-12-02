@@ -816,7 +816,8 @@ final class ContextSourceContainer: ASDisplayNode {
                 if closeButtonView.superview == nil {
                     self.view.addSubview(closeButtonView)
                 }
-                transition.updateFrame(view: closeButtonView, frame: CGRect(origin: CGPoint(x: floor((layout.size.width - closeButtonSize.width) * 0.5), y: layout.size.height - layout.intrinsicInsets.bottom - closeButtonSize.height - 10.0), size: closeButtonSize))
+                let bottomInset = max(layout.intrinsicInsets.bottom, (layout.inputHeight ?? 0.0) > 0.0 ? (layout.inputHeight ?? 0.0) + 6.0 : 0.0)
+                transition.updateFrame(view: closeButtonView, frame: CGRect(origin: CGPoint(x: floor((layout.size.width - closeButtonSize.width) * 0.5), y: layout.size.height - bottomInset - closeButtonSize.height - 10.0), size: closeButtonSize))
             }
         } else if let tabSelector = self.tabSelector {
             self.tabSelector = nil

@@ -207,6 +207,7 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
     private var streamingCacheStatusFrame: CGRect?
     private var fileIconImage: UIImage?
     private var viewOnceIconImage: UIImage?
+    private var hasStartedViewOncePlayback: Bool = false
     
     public var audioTranscriptionState: AudioTranscriptionButtonComponent.TranscriptionState = .collapsed
     public var forcedAudioTranscriptionText: TranscribedText?
@@ -1098,6 +1099,9 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                     
                     return (fittedLayoutSize, { [weak self] synchronousLoads, animation, info in
                         if let strongSelf = self {
+                            if strongSelf.message?.id != arguments.message.id {
+                                strongSelf.hasStartedViewOncePlayback = false
+                            }
                             strongSelf.context = arguments.context
                             strongSelf.presentationData = arguments.presentationData
                             strongSelf.message = arguments.message
@@ -1776,7 +1780,10 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
                         }
                     }
                 case .Local:
-                    if isAudio  {
+                    if isViewOnceMessage && arguments.associatedData.isStandalone && self.hasStartedViewOncePlayback {
+                        let dur = max(Double(audioDuration ?? 1), 1.0)
+                        state = .secretTimeout(position: dur, duration: dur, generationTimestamp: 0.0, appearance: .init(inset: 1.0 + UIScreenPixel, lineWidth: 2.0 - UIScreenPixel))
+                    } else if isAudio  {
                         state = .play
                     } else if let fileIconImage = self.fileIconImage {
                         state = .customIcon(fileIconImage)
@@ -1793,8 +1800,9 @@ public final class ChatMessageInteractiveFileNode: ASDisplayNode {
             case let .playbackStatus(playbackStatus):
                 (self.waveformView?.componentView as? AudioWaveformComponent.View)?.enableScrubbing = !isViewOnceMessage
                 
-                if isViewOnceMessage && playbackStatus == .playing {
-                    state = .secretTimeout(position: playbackState.position, duration: playbackState.duration, generationTimestamp: playbackState.generationTimestamp, appearance: .init(inset: 1.0 + UIScreenPixel, lineWidth: 2.0 - UIScreenPixel))
+                if isViewOnceMessage && (playbackStatus == .playing || (arguments.associatedData.isStandalone && self.hasStartedViewOncePlayback)) {
+                    self.hasStartedViewOncePlayback = true
+                    state = .secretTimeout(position: playbackState.position, duration: playbackState.duration, generationTimestamp: playbackStatus == .playing ? playbackState.generationTimestamp : 0.0, appearance: .init(inset: 1.0 + UIScreenPixel, lineWidth: 2.0 - UIScreenPixel))
                     if incoming {
                         self.consumableContentNode.isHidden = true
                     }

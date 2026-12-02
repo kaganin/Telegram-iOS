@@ -1239,6 +1239,41 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
     
     override public func animateRemoved(_ currentTimestamp: Double, duration: Double) {
         super.animateRemoved(currentTimestamp, duration: duration)
+
+        if let item = self.item, item.message.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
+            if self.alpha <= 0.05 {
+                self.alpha = 0.0
+                return
+            }
+            self.allowsGroupOpacity = true
+            self.layer.animateAlpha(
+                from: self.alpha,
+                to: 0.0,
+                duration: min(duration, 0.13),
+                timingFunction: CAMediaTimingFunctionName.easeOut.rawValue,
+                removeOnCompletion: false,
+                completion: { [weak self] _ in
+                    self?.allowsGroupOpacity = false
+                }
+            )
+            let slideDelta: CGPoint
+            if let superview = self.view.superview, let referenceView = self.view.window {
+                let p0 = superview.convert(CGPoint.zero, from: referenceView)
+                let pDown = superview.convert(CGPoint(x: 0.0, y: 12.0), from: referenceView)
+                slideDelta = CGPoint(x: pDown.x - p0.x, y: pDown.y - p0.y)
+            } else {
+                slideDelta = CGPoint(x: 0.0, y: item.controllerInteraction.chatIsRotated ? -12.0 : 12.0)
+            }
+            self.layer.animatePosition(
+                from: .zero,
+                to: slideDelta,
+                duration: min(duration, 0.16),
+                timingFunction: CAMediaTimingFunctionName.easeOut.rawValue,
+                removeOnCompletion: false,
+                additive: true
+            )
+            return
+        }
         
         self.allowsGroupOpacity = true
         self.layer.animateAlpha(from: 1.0, to: 0.0, duration: 0.15, removeOnCompletion: false, completion: { [weak self] _ in
@@ -8776,7 +8811,7 @@ public class ChatMessageBubbleItemNode: ChatMessageItemView, ChatMessagePreviewI
                         }
                     }
                     
-                    let sourceLocalFrame = sourceView.convert(sourceView.bounds, to: subview)
+                    let sourceLocalFrame = sourceView.convertAcrossWindows(sourceView.bounds, to: subview)
                     for sourceSubview in sourceView.subviews {
                         sourceSubview.drawHierarchy(in: CGRect(origin: sourceLocalFrame.origin, size: sourceSubview.bounds.size), afterScreenUpdates: false)
                     }

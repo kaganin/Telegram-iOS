@@ -507,6 +507,10 @@ public class ChatMessageActionBubbleContentNode: ChatMessageBubbleContentNode {
                 } else {
                     backgroundSize.width += 8.0 + 8.0
                     backgroundSize.height += 4.0
+                    if item.message.media.contains(where: { $0 is TelegramMediaExpiredContent }) {
+                        // Match the vertical gap between the Today date capsule and the first bubble (~9.3pt).
+                        contentOuterInsets = UIEdgeInsets(top: 5.5, left: 0.0, bottom: 0.0, right: 0.0)
+                    }
                 }
                 
                 var hasBuyStarsButton = false
@@ -640,7 +644,7 @@ public class ChatMessageActionBubbleContentNode: ChatMessageBubbleContentNode {
                                     titleNode.bounds = CGRect(origin: CGPoint(), size: titleFrame.size)
                                 }
                             } else {
-                                labelFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - labelLayout.size.width) / 2.0) - 1.0, y: image != nil ? 2.0 : floorToScreenPixels((backgroundSize.height - labelLayout.size.height) / 2.0) - 1.0), size: labelLayout.size)
+                                labelFrame = CGRect(origin: CGPoint(x: floorToScreenPixels((boundingWidth - labelLayout.size.width) / 2.0) - 1.0, y: contentOuterInsets.top + (image != nil ? 2.0 : floorToScreenPixels((backgroundSize.height - labelLayout.size.height) / 2.0) - 1.0)), size: labelLayout.size)
                                 contentFrame = labelFrame
                             }
                             

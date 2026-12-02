@@ -1467,7 +1467,10 @@ final class ContextControllerExtractedPresentationNode: ASDisplayNode, ContextCo
                     }
                     if extracted.centerVertically {
                         if combinedActionsFrame.height.isZero {
-                            contentFrame.origin.y = floorToScreenPixels((layout.size.height -  contentFrame.height) / 2.0)
+                            let keyboardHeight = layout.inputHeight ?? 0.0
+                            let visibleHeight = keyboardHeight > 0.0 ? max(200.0, layout.size.height - keyboardHeight) : layout.size.height
+                            let centerOffsetY: CGFloat = keyboardHeight > 0.0 ? 22.0 : 0.0
+                            contentFrame.origin.y = floorToScreenPixels((visibleHeight - contentFrame.height) / 2.0) + centerOffsetY
                         } else if contentFrame.midX > layout.size.width / 2.0 {
                             contentFrame.origin.x = layout.size.width - contentFrame.maxX
                         }
@@ -1669,7 +1672,10 @@ final class ContextControllerExtractedPresentationNode: ASDisplayNode, ContextCo
                         var initialContentRect = contentRect
                         initialContentRect.origin.y += extracted.initialAppearanceOffset.y
 
-                        let fixedContentY = floorToScreenPixels((layout.size.height - contentHeight) / 2.0)
+                        let keyboardHeight = layout.inputHeight ?? 0.0
+                        let visibleHeight = keyboardHeight > 0.0 ? max(200.0, layout.size.height - keyboardHeight) : layout.size.height
+                        let centerOffsetY: CGFloat = keyboardHeight > 0.0 ? 22.0 : 0.0
+                        let fixedContentY = floorToScreenPixels((visibleHeight - contentHeight) / 2.0) + centerOffsetY
                         animationInContentYDistance = fixedContentY - initialContentRect.minY
                     } else if contentX + contentWidth > layout.size.width / 2.0, actionsSize.height > 0.0 {
                         let fixedContentX = layout.size.width - (contentX + contentWidth)
