@@ -84,6 +84,12 @@ bool_flag(
 )
 
 bool_flag(
+    name = "minimalEntitlements",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+bool_flag(
     name = "projectIncludeRelease",
     build_setting_default = False,
     visibility = ["//visibility:public"],
@@ -100,6 +106,13 @@ config_setting(
     name = "disableProvisioningProfilesSetting",
     flag_values = {
         ":disableProvisioningProfiles": "True",
+    },
+)
+
+config_setting(
+    name = "minimalEntitlementsSetting",
+    flag_values = {
+        ":minimalEntitlements": "True",
     },
 )
 
@@ -1914,7 +1927,10 @@ ios_application(
         ":disableProvisioningProfilesSetting": None,
         "//conditions:default": ":Telegram_xcode_profile" if telegram_use_xcode_managed_codesigning else "@build_configuration//provisioning:Telegram.mobileprovision",
     }),
-    entitlements = ":TelegramEntitlements.entitlements",
+    entitlements = select({
+        ":minimalEntitlementsSetting": None,
+        "//conditions:default": ":TelegramEntitlements.entitlements",
+    }),
     infoplists = [
         ":TelegramInfoPlist",
         ":BuildNumberInfoPlist",

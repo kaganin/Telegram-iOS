@@ -7134,7 +7134,12 @@ public final class ChatControllerImpl: TelegramBaseController, ChatController, G
         
         self.networkStateDisposable = (context.account.networkState |> deliverOnMainQueue).startStrict(next: { [weak self] state in
             if let strongSelf = self, case .standard(.default) = strongSelf.presentationInterfaceState.mode {
-                strongSelf.chatTitleView?.updateNetworkState(networkState: state, transition: .spring(duration: 0.4))
+                #if DEBUG
+                let effectiveState: AccountNetworkState = VoiceEmberOfflineDemo.isActive ? .online(proxy: nil) : state
+                #else
+                let effectiveState = state
+                #endif
+                strongSelf.chatTitleView?.updateNetworkState(networkState: effectiveState, transition: .spring(duration: 0.4))
             }
         })
         

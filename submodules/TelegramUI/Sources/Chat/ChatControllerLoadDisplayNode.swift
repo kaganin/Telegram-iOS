@@ -5070,7 +5070,17 @@ extension ChatControllerImpl {
                 
                 if let activitySpace = activitySpace, let peerId = peerId {
                     self.peerInputActivitiesDisposable?.dispose()
-                    self.peerInputActivitiesDisposable = (self.context.account.peerInputActivities(peerId: activitySpace)
+                    let peerInputActivitiesSignal: Signal<[(EnginePeer.Id, PeerInputActivity)], NoError>
+                    #if DEBUG
+                    if VoiceEmberOfflineDemo.isActive && peerId == VoiceEmberOfflineDemo.demoPeerId {
+                        peerInputActivitiesSignal = VoiceEmberOfflineDemo.demoInputActivities.get()
+                    } else {
+                        peerInputActivitiesSignal = self.context.account.peerInputActivities(peerId: activitySpace)
+                    }
+                    #else
+                    peerInputActivitiesSignal = self.context.account.peerInputActivities(peerId: activitySpace)
+                    #endif
+                    self.peerInputActivitiesDisposable = (peerInputActivitiesSignal
                     |> mapToSignal { activities -> Signal<[(EnginePeer, PeerInputActivity)], NoError> in
                         var foundAllPeers = true
                         var cachedResult: [(EnginePeer, PeerInputActivity)] = []

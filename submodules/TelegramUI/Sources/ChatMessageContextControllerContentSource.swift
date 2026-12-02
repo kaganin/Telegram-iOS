@@ -541,6 +541,11 @@ final class ChatViewOnceMessageContextExtractedContentSource: ContextExtractedCo
             messageNodeCopy.removeFromSupernode()
             contentNode.removeFromSupernode()
             if isVoice {
+                #if DEBUG
+                if VoiceEmberOfflineDemo.isActive {
+                    VoiceEmberOfflineDemo.notifyVoiceBurnStarted(messageId: self.message.id)
+                }
+                #endif
                 let restoredHiddenNode = self.hiddenSourceContentNode
                 self.hiddenSourceContentNode = nil
 

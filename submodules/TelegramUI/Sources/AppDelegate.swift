@@ -691,7 +691,23 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
             networkEngineFactory: RustNetworkEngineFactory()
         )
         
-        guard let appGroupUrl = maybeAppGroupUrl else {
+        #if DEBUG
+        let isVoiceEmberOfflineDemo = CommandLine.arguments.contains("--voice-ember-offline-demo") || CommandLine.arguments.contains("--ember-demo")
+        #else
+        let isVoiceEmberOfflineDemo = false
+        #endif
+
+        let resolvedAppGroupUrl: URL?
+        if let url = maybeAppGroupUrl {
+            resolvedAppGroupUrl = url
+        } else if isVoiceEmberOfflineDemo, let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let _ = try? FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true, attributes: nil)
+            resolvedAppGroupUrl = appSupport
+        } else {
+            resolvedAppGroupUrl = nil
+        }
+
+        guard let appGroupUrl = resolvedAppGroupUrl else {
             self.mainWindow?.presentNative(UIAlertController(title: nil, message: "Error 2", preferredStyle: .alert))
             return true
         }
@@ -714,14 +730,18 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
         let isUITest = CommandLine.arguments.contains("--ui-test")
 
         let rootPath: String
-        if isUITest {
+        if isVoiceEmberOfflineDemo {
+            let demoDataPath = appGroupUrl.path + "/telegram-voice-ember-offline-demo"
+            let _ = try? FileManager.default.removeItem(atPath: demoDataPath)
+            rootPath = rootPathForBasePath(demoDataPath)
+        } else if isUITest {
             let testDataPath = appGroupUrl.path + "/telegram-ui-tests-data"
             let _ = try? FileManager.default.removeItem(atPath: testDataPath)
             rootPath = rootPathForBasePath(testDataPath)
         } else {
             rootPath = rootPathForBasePath(appGroupUrl.path)
         }
-        if !isUITest {
+        if !isUITest && !isVoiceEmberOfflineDemo {
             performAppGroupUpgrades(appGroupPath: appGroupUrl.path, rootPath: rootPath)
         }
         
@@ -1119,8 +1139,23 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                 systemUserInterfaceStyle = WindowUserInterfaceStyle(style: traitCollection.userInterfaceStyle)
             }
         }
+        #if DEBUG
+        let offlineDemoBootstrapSignal: Signal<Void, NoError>
+        if isVoiceEmberOfflineDemo {
+            let isDark = !CommandLine.arguments.contains("--ember-light")
+            systemUserInterfaceStyle = isDark ? .dark : .light
+            offlineDemoBootstrapSignal = VoiceEmberOfflineDemo.prepareAccountManager(accountManager: accountManager, dark: isDark)
+        } else {
+            offlineDemoBootstrapSignal = .single(Void())
+        }
+        #else
+        let offlineDemoBootstrapSignal: Signal<Void, NoError> = .single(Void())
+        #endif
         
-        let sharedContextSignal = currentPresentationDataAndSettings(accountManager: accountManager, systemUserInterfaceStyle: systemUserInterfaceStyle)
+        let sharedContextSignal = offlineDemoBootstrapSignal
+        |> mapToSignal { _ -> Signal<InitialPresentationDataAndSettings, NoError> in
+            return currentPresentationDataAndSettings(accountManager: accountManager, systemUserInterfaceStyle: systemUserInterfaceStyle)
+        }
         |> map { initialPresentationDataAndSettings -> (AccountManager, InitialPresentationDataAndSettings) in
             return (accountManager, initialPresentationDataAndSettings)
         }
@@ -1425,6 +1460,14 @@ private func extractAccountManagerState(records: AccountRecordsView<TelegramAcco
                     #if DEBUG
                     if firstTime {
                         self.runCommentsCacheResetLaunchArguments(context: context.context)
+                        if isVoiceEmberOfflineDemo {
+                            let autoplay = CommandLine.arguments.contains("--ember-autoplay")
+                            let _ = (VoiceEmberOfflineDemo.seedChatData(account: context.context.account)
+                            |> deliverOnMainQueue).start(completed: { [weak authorizedContext = context] in
+                                guard let authorizedContext else { return }
+                                VoiceEmberOfflineDemo.openChat(authorizedContext: authorizedContext, autoplay: autoplay)
+                            })
+                        }
                     }
                     #endif
                     
